@@ -35,7 +35,7 @@
             </LinearLayout>
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:background="@drawable/panel_dark" android:padding="8dp"
-                android:text="v0.3" android:textSize="12sp" android:textColor="@color/muted"/>
+                android:text="v0.4" android:textSize="12sp" android:textColor="@color/muted"/>
         </LinearLayout>
 
         <LinearLayout
@@ -108,14 +108,23 @@
                 android:padding="12dp" android:layout_marginBottom="12dp" android:visibility="gone">
                 <TextView android:id="@+id/h2" style="@style/SmallLabel"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="Встроенная модель готова к работе. Дополнительные модели нужны для разделения голосов."
+                    android:text="Выберите отдельную модель GGML (.bin) для каждого языка. Встроенной модели нет. Авторежим требует обе модели."
                     android:layout_marginBottom="10dp"/>
-                <Button android:id="@+id/modelWhisper" style="@style/StenButton.Secondary"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="Загрузить свою модель (.bin)" android:layout_marginBottom="8dp"/>
-                <Button android:id="@+id/modelDefault" style="@style/StenButton.Secondary"
-                    android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="Использовать встроенную модель" android:layout_marginBottom="8dp"/>
+                <TextView style="@style/SmallLabel" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="РУССКИЙ ЯЗЫК" android:layout_marginBottom="5dp"/>
+                <Button android:id="@+id/modelWhisperRu" style="@style/StenButton.Secondary"
+                    android:layout_width="match_parent" android:layout_height="48dp"
+                    android:text="Импорт модели RU (.bin)" android:layout_marginBottom="12dp"/>
+                <TextView style="@style/SmallLabel" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="УЗБЕКСКИЙ ЯЗЫК · NavAI Small" android:layout_marginBottom="5dp"/>
+                <Button android:id="@+id/modelDownloadUz" style="@style/StenButton.Primary"
+                    android:layout_width="match_parent" android:layout_height="48dp"
+                    android:text="Скачать UZ · 190 МБ" android:layout_marginBottom="8dp"/>
+                <Button android:id="@+id/modelWhisperUz" style="@style/StenButton.Secondary"
+                    android:layout_width="match_parent" android:layout_height="48dp"
+                    android:text="Импорт модели UZ (.bin)" android:layout_marginBottom="12dp"/>
+                <TextView style="@style/SmallLabel" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:text="РАЗДЕЛЕНИЕ ГОЛОСОВ (необязательно)" android:layout_marginBottom="5dp"/>
                 <Button android:id="@+id/modelSegmentation" style="@style/StenButton.Secondary"
                     android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:text="Модель сегментации (.onnx)" android:layout_marginBottom="8dp"/>

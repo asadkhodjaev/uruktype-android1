@@ -48,6 +48,22 @@ Java_uz_stenogramma_Whisper_nativeCancel(JNIEnv *, jobject) {
     cancelled.store(true);
 }
 
+// Сравнивает вероятности русского и узбекского для выбора одного загруженного файла.
+extern "C" JNIEXPORT jstring JNICALL
+Java_uz_stenogramma_Whisper_nativeDetectRuUz(JNIEnv *env, jobject, jlong handle,
+                                           jfloatArray samples, jint threads) {
+    auto *ctx = reinterpret_cast<whisper_context *>(handle);
+    if (!ctx || cancelled.load()) return nullptr;
+    auto pcm = toVector(env, samples);
+    if (whisper_pcm_to_mel(ctx, pcm.data(), (int) pcm.size(), threads) != 0) return nullptr;
+    std::vector<float> probs(whisper_lang_max_id() + 1);
+    if (whisper_lang_auto_detect(ctx, 0, threads, probs.data()) < 0 || cancelled.load()) return nullptr;
+    const int ru = whisper_lang_id("ru");
+    const int uz = whisper_lang_id("uz");
+    if (ru < 0 || uz < 0 || ru >= (int) probs.size() || uz >= (int) probs.size()) return nullptr;
+    return env->NewStringUTF(probs[ru] >= probs[uz] ? "ru" : "uz");
+}
+
 // Возвращает строки "начало\tконец\tязык\tтекст\n" в UTF-8.
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_uz_stenogramma_Whisper_nativeTranscribe(JNIEnv *env, jobject, jlong handle,
@@ -63,7 +79,11 @@ Java_uz_stenogramma_Whisper_nativeTranscribe(JNIEnv *env, jobject, jlong handle,
     whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     wp.n_threads = threads;
     wp.language = lang;
-    wp.detect_language = false; // language="auto" распознаёт язык и продолжает декодирование
+    wp.detect_language = false;
+    const bool uzbek = requested == "uz";
+    // NavAI Uzbek weights use un-timestamped short speech chunks.
+    wp.no_timestamps = uzbek;
+    wp.single_segment = uzbek;
     wp.translate = false;
     wp.no_context = true;
     wp.print_progress = false;
@@ -84,8 +104,9 @@ Java_uz_stenogramma_Whisper_nativeTranscribe(JNIEnv *env, jobject, jlong handle,
     for (int i = 0; i < n; i++) {
         std::string text = whisper_full_get_segment_text(ctx, i);
         for (char &c : text) if (c == '\n' || c == '\t' || c == '\r') c = ' ';
-        out += std::to_string((long long) whisper_full_get_segment_t0(ctx, i)) + "\t";
-        out += std::to_string((long long) whisper_full_get_segment_t1(ctx, i)) + "\t";
+        out += std::to_string(uzbek ? 0LL : (long long) whisper_full_get_segment_t0(ctx, i)) + "\t";
+        out += std::to_string(uzbek ? (long long) pcm.size() * 100 / WHISPER_SAMPLE_RATE
+                                    : (long long) whisper_full_get_segment_t1(ctx, i)) + "\t";
         out += result_lang + "\t" + text + "\n";
     }
     progress.store(100);

@@ -47,7 +47,7 @@ class TranscribeService : Service() {
         }
         val path = intent?.getStringExtra(FILE)
         if (running || intent == null || path == null) return START_NOT_STICKY
-        val language = intent.getStringExtra(LANGUAGE) ?: "auto"
+        val language = intent.getStringExtra(LANGUAGE) ?: "ru"
         val speakers = intent.getIntExtra(SPEAKERS, -1)
         val stop = Intent(this, TranscribeService::class.java).setAction(STOP)
         startForeground(2, Notify.build(this, "Идёт расшифровка", stop), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -78,23 +78,48 @@ class TranscribeService : Service() {
             val duration = total.toDouble() / RATE
             val out = Store.textFor(wav)
             val lines = ArrayList<Line>()
-            status = if (Store.externalSelected(this)) "Проверка загруженной модели…" else "Подготовка встроенной модели…"
-            val file = Store.prepareWhisper(this)
-            check(Store.isWhisperModel(file)) { "Неверный формат модели. Используйте встроенную" }
-            if (cancelled) {
-                status = "Остановлено"
-                return
+            Store.missingModel(this, language)?.let { error(it) }
+            var chosenLanguage = if (language == "auto") "ru" else language
+            fun loadModel(lang: String): Long {
+                val file = Store.whisperModel(this, lang)
+                check(Store.isWhisperModel(file)) { "Модель ${lang.uppercase()} не загружена или повреждена" }
+                status = "Загрузка модели ${lang.uppercase()} (${file.length() / (1024L * 1024L)} МиБ)…"
+                return Whisper.nativeInit(file.absolutePath).also { handle ->
+                    check(handle != 0L) { "Модель ${lang.uppercase()} не загрузилась. Проверьте формат и свободную память." }
+                }
             }
-            status = "Загрузка движка Whisper (${file.length() / (1024L * 1024L)} МБ)…"
-            val model = Whisper.nativeInit(file.absolutePath)
-            check(model != 0L) { "Модель не загрузилась. Выберите встроенную модель." }
+            if (cancelled) { status = "Остановлено"; return }
+            var model = loadModel(chosenLanguage)
             var audibleWindows = 0
             try {
-                check(Whisper.nativeIsMultilingual(model)) { "Эта модель поддерживает только английский. Выберите встроенную." }
+                check(Whisper.nativeIsMultilingual(model)) { "Эта модель только для английского языка. Выберите другую." }
+                if (language == "auto" && !cancelled) {
+                    status = "Определение языка по первому фрагменту речи…"
+                    var probePos = 0
+                    var probe: FloatArray? = null
+                    while (probePos < total && !cancelled) {
+                        val w = Wav.read(wav, probePos, minOf(20 * RATE, total - probePos))
+                        if (Audio.rms(w) >= 0.0015f) { probe = w; break }
+                        probePos += w.size
+                    }
+                    if (cancelled) { status = "Остановлено"; return }
+                    checkNotNull(probe) { "На записи не обнаружен звук. Проверьте микрофон." }
+                    chosenLanguage = Whisper.nativeDetectRuUz(model, probe, THREADS)
+                        ?: error("Не удалось определить язык. Выберите русский или узбекский вручную.")
+                    if (cancelled) { status = "Остановлено"; return }
+                    if (chosenLanguage == "uz") {
+                        Whisper.nativeFree(model)
+                        model = 0L
+                        model = loadModel(chosenLanguage)
+                        check(Whisper.nativeIsMultilingual(model)) { "Модель UZ только для английского языка." }
+                    }
+                }
+                val maxSeconds = if (chosenLanguage == "uz") 24 else 28
+                val minSeconds = if (chosenLanguage == "uz") 15 else 18
                 var pos = 0
                 while (pos < total && !cancelled) {
-                    var window = Wav.read(wav, pos, minOf(28 * RATE, total - pos))
-                    if (pos + window.size < total) window = window.copyOf(Audio.cutPoint(window, 18 * RATE))
+                    var window = Wav.read(wav, pos, minOf(maxSeconds * RATE, total - pos))
+                    if (pos + window.size < total) window = window.copyOf(Audio.cutPoint(window, minSeconds * RATE))
                     val offset = pos.toDouble() / RATE
                     val length = window.size.toDouble() / RATE
                     pos += window.size
@@ -106,10 +131,10 @@ class TranscribeService : Service() {
                     audibleWindows++
                     val input = if (window.size < RATE * 11 / 10) window.copyOf(RATE * 11 / 10) else window
                     if (cancelled) break
-                    status = "Расшифровка ${Transcript.clock(offset)} — ${Transcript.clock(offset + length)}\nОбработка записи: ${((offset / duration) * 100).toInt()}%"
+                    status = "Расшифровка ${chosenLanguage.uppercase()} · ${Transcript.clock(offset)} — ${Transcript.clock(offset + length)}\nОбработка записи: ${((offset / duration) * 100).toInt()}%"
                     segmentActive = true
                     val bytes = try {
-                        Whisper.nativeTranscribe(model, input, language, THREADS)
+                        Whisper.nativeTranscribe(model, input, chosenLanguage, THREADS)
                     } finally {
                         segmentActive = false
                     }
@@ -129,7 +154,7 @@ class TranscribeService : Service() {
                 }
             } finally {
                 segmentActive = false
-                Whisper.nativeFree(model)
+                if (model != 0L) Whisper.nativeFree(model)
             }
             if (cancelled) {
                 status = if (lines.isEmpty()) "Остановлено, текст ещё не получен" else "Остановлено, сохранена часть текста"

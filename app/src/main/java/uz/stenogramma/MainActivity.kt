@@ -53,7 +53,7 @@ class MainActivity : Activity() {
         }
         fill(R.id.recordings, listOf("Нет записей"))
         fill(R.id.speakers, speakerChoices.map { it.second })
-        view<RadioGroup>(R.id.language).check(R.id.languageAuto)
+        view<RadioGroup>(R.id.language).check(R.id.languageRu)
 
         view<Button>(R.id.record).setOnClickListener { toggleRecord() }
         view<Button>(R.id.transcribe).setOnClickListener { toggleTranscribe() }
@@ -62,25 +62,24 @@ class MainActivity : Activity() {
         view<Button>(R.id.save).setOnClickListener { withText { saveAs(it) } }
         view<Button>(R.id.delete).setOnClickListener { delete() }
         view<Button>(R.id.modelSettings).setOnClickListener {
-            val panel = view<View>(R.id.modelPanel)
-            val expanded = panel.visibility != View.VISIBLE
-            panel.visibility = if (expanded) View.VISIBLE else View.GONE
-            view<Button>(R.id.modelSettings).text =
-                if (expanded) "Настройки моделей  ▴" else "Настройки моделей  ▾"
+            setModelPanel(view<View>(R.id.modelPanel).visibility != View.VISIBLE)
         }
         view<TextView>(R.id.transcriptPreview).setOnClickListener { withText { showText(it) } }
-        view<Button>(R.id.modelWhisper).setOnClickListener { pick(10) }
-        view<Button>(R.id.modelDefault).setOnClickListener {
-            if (TranscribeService.running || importing) {
-                toast("Дождитесь окончания операции")
-            } else {
-                Store.selectExternal(this, false)
-                toast("Выбрана встроенная модель")
-                refresh()
-            }
+        view<Button>(R.id.modelWhisperRu).setOnClickListener { pick(10) }
+        view<Button>(R.id.modelWhisperUz).setOnClickListener { pick(13) }
+        view<Button>(R.id.modelDownloadUz).setOnClickListener {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Store.UZ_DOWNLOAD)))
+            }.onFailure { toast("Не удалось открыть браузер") }
         }
         view<Button>(R.id.modelSegmentation).setOnClickListener { pick(11) }
         view<Button>(R.id.modelEmbedding).setOnClickListener { pick(12) }
+    }
+
+    private fun setModelPanel(expanded: Boolean) {
+        view<View>(R.id.modelPanel).visibility = if (expanded) View.VISIBLE else View.GONE
+        view<Button>(R.id.modelSettings).text =
+            if (expanded) "Настройки моделей  ▴" else "Настройки моделей  ▾"
     }
 
     override fun onResume() { super.onResume(); handler.post(tick) }
@@ -123,8 +122,8 @@ class MainActivity : Activity() {
         val controlsEnabled = !busy && !recording && !importing
         view<Spinner>(R.id.recordings).isEnabled = controlsEnabled
         view<Spinner>(R.id.speakers).isEnabled = controlsEnabled
-        for (id in intArrayOf(R.id.languageRu, R.id.languageUz, R.id.languageAuto, R.id.modelWhisper,
-            R.id.modelDefault, R.id.modelSegmentation, R.id.modelEmbedding)) {
+        for (id in intArrayOf(R.id.languageRu, R.id.languageUz, R.id.languageAuto, R.id.modelWhisperRu,
+            R.id.modelWhisperUz, R.id.modelDownloadUz, R.id.modelSegmentation, R.id.modelEmbedding)) {
             view<View>(id).isEnabled = controlsEnabled
         }
         view<TextView>(R.id.status).text = when {
@@ -140,11 +139,15 @@ class MainActivity : Activity() {
         if (!progress.isIndeterminate) progress.progress = percent
 
         fun mark(f: File) = if (f.exists()) "✓" else "○"
+        fun modelStatus(language: String, label: String): String {
+            val f = Store.whisperModel(this, language)
+            return if (Store.isWhisperModel(f)) "✓ $label · ${f.length() / (1024L * 1024L)} МиБ"
+                else "○ $label · не загружена"
+        }
         view<TextView>(R.id.models).text =
-            (if (Store.externalSelected(this))
-                "✓ Своя модель · ${Store.whisperModel(this).length() / (1024L * 1024L)} МБ"
-            else "✓ Встроенная модель · RU / UZ") + "\n" +
+            modelStatus("ru", "Русский") + "\n" + modelStatus("uz", "Узбекский") + "\n" +
             "${mark(Store.segmentationModel(this))} Сегментация    ${mark(Store.embeddingModel(this))} Голоса"
+
 
         refreshPreview(current)
     }
@@ -203,12 +206,18 @@ class MainActivity : Activity() {
         }
         val file = selected() ?: return
         if (importing) return toast("Дождитесь копирования модели")
-        intent.putExtra(TranscribeService.FILE, file.absolutePath)
-        intent.putExtra(TranscribeService.LANGUAGE, when (view<RadioGroup>(R.id.language).checkedRadioButtonId) {
+        val language = when (view<RadioGroup>(R.id.language).checkedRadioButtonId) {
             R.id.languageRu -> "ru"
             R.id.languageUz -> "uz"
             else -> "auto"
-        })
+        }
+        Store.missingModel(this, language)?.let {
+            setModelPanel(true)
+            toast(it)
+            return
+        }
+        intent.putExtra(TranscribeService.FILE, file.absolutePath)
+        intent.putExtra(TranscribeService.LANGUAGE, language)
         intent.putExtra(TranscribeService.SPEAKERS, speakerChoices[view<Spinner>(R.id.speakers).selectedItemPosition].first)
         startForegroundService(intent)
     }
@@ -267,7 +276,8 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
         when (requestCode) {
-            10 -> importModel(uri, Store.whisperModel(this))
+            10 -> importModel(uri, Store.whisperModel(this, "ru"), true)
+            13 -> importModel(uri, Store.whisperModel(this, "uz"), true)
             11 -> importModel(uri, Store.segmentationModel(this))
             12 -> importModel(uri, Store.embeddingModel(this))
             20 -> pendingSave?.let { src ->
@@ -277,20 +287,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importModel(uri: Uri, target: File) {
+    private fun importModel(uri: Uri, target: File, speechModel: Boolean = false) {
         importing = true
         thread {
             val tmp = File(target.path + ".part")
             val result = runCatching {
                 contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 check(tmp.length() > 0) { "Файл пуст" }
-                if (target == Store.whisperModel(this)) {
-                    check(Store.isWhisperModel(tmp)) {
-                        "Это не модель Whisper GGML. Используйте ggml-*.bin либо встроенную модель."
-                    }
-                }
+                if (speechModel) Store.validateImport(tmp)
                 check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
-                if (target == Store.whisperModel(this)) Store.selectExternal(this, true)
             }
             tmp.delete()
             importing = false

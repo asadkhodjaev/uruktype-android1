@@ -15,7 +15,7 @@
     <application
         android:allowBackup="false"
         android:largeHeap="true"
-        android:label="Стенограмма 0.3"
+        android:label="Стенограмма 0.4"
         android:icon="@drawable/ic_stenogramma"
         android:theme="@style/AppTheme">
 
