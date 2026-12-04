@@ -15,7 +15,7 @@
     <application
         android:allowBackup="false"
         android:largeHeap="true"
-        android:label="Стенограмма"
+        android:label="Стенограмма 0.2"
         android:icon="@android:drawable/ic_btn_speak_now"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
 

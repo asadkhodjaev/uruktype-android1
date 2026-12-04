@@ -35,14 +35,21 @@ jobs:
           mkdir -p app/libs
           curl --fail --location --retry 3 -o app/libs/sherpa-onnx-1.13.7.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.7/sherpa-onnx-1.13.7.aar
           unzip -t app/libs/sherpa-onnx-1.13.7.aar
+      - name: Download verified multilingual Whisper model
+        run: |
+          mkdir -p app/src/main/assets
+          curl --fail --location --retry 3 -o app/src/main/assets/default-whisper.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
+          echo '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898  app/src/main/assets/default-whisper.bin' | sha256sum --check
+          curl --fail --location --retry 3 -o app/src/main/assets/WHISPER_MODEL_LICENSE.txt https://raw.githubusercontent.com/openai/whisper/main/LICENSE
       - name: Build signed debug APK
         run: bash gradlew --no-daemon --stacktrace :app:assembleDebug
       - name: Verify APK
         run: |
           "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
-          cp app/build/outputs/apk/debug/app-debug.apk Stenogramma-v0.1-arm64.apk
+          unzip -p app/build/outputs/apk/debug/app-debug.apk assets/default-whisper.bin | sha256sum | grep -F 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898
+          cp app/build/outputs/apk/debug/app-debug.apk Stenogramma-v0.2-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Stenogramma-v0.1-arm64
-          path: Stenogramma-v0.1-arm64.apk
+          name: Stenogramma-v0.2-arm64
+          path: Stenogramma-v0.2-arm64.apk
           if-no-files-found: error

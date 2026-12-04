@@ -26,8 +26,8 @@ class MainActivity : Activity() {
     private var files: List<File> = emptyList()
     @Volatile private var importing = false
 
-    private val languages = listOf("auto" to "Узбекский и русский (авто)", "uz" to "Только узбекский", "ru" to "Только русский")
-    private val speakerChoices = listOf(0 to "Говорящие: авто", -1 to "Не различать говорящих") +
+    private val languages = listOf("auto" to "Язык: автоопределение", "uz" to "Только узбекский", "ru" to "Только русский")
+    private val speakerChoices = listOf(-1 to "Не различать говорящих", 0 to "Говорящие: авто") +
         (2..8).map { it to "Говорящих: $it" }
 
     private val tick = object : Runnable {
@@ -59,6 +59,15 @@ class MainActivity : Activity() {
         view<Button>(R.id.save).setOnClickListener { withText { saveAs(it) } }
         view<Button>(R.id.delete).setOnClickListener { delete() }
         view<Button>(R.id.modelWhisper).setOnClickListener { pick(10) }
+        view<Button>(R.id.modelDefault).setOnClickListener {
+            if (TranscribeService.running || importing) {
+                toast("Дождитесь окончания операции")
+            } else {
+                Store.selectExternal(this, false)
+                toast("Выбрана встроенная модель")
+                refresh()
+            }
+        }
         view<Button>(R.id.modelSegmentation).setOnClickListener { pick(11) }
         view<Button>(R.id.modelEmbedding).setOnClickListener { pick(12) }
     }
@@ -88,16 +97,18 @@ class MainActivity : Activity() {
             if (recording) "Остановить запись  ${Transcript.clock(RecordService.seconds.toDouble())}" else "Начать запись"
         view<Button>(R.id.record).isEnabled = recording || !busy
         view<Button>(R.id.transcribe).text = if (busy) "Остановить расшифровку" else "Расшифровать"
-        view<Button>(R.id.transcribe).isEnabled = busy || (!recording && selected() != null)
+        view<Button>(R.id.transcribe).isEnabled = busy || (!recording && !importing && selected() != null)
         view<Button>(R.id.delete).isEnabled = !busy && !recording
         view<TextView>(R.id.status).text = when {
             importing -> "Копируется файл модели…"
             RecordService.error.isNotEmpty() -> "Ошибка записи: ${RecordService.error}"
-            else -> TranscribeService.status
+            else -> TranscribeService.displayStatus()
         }
         fun mark(f: File) = if (f.exists()) "загружена" else "нет"
         view<TextView>(R.id.models).text =
-            "Распознавание: ${mark(Store.whisperModel(this))}\n" +
+            (if (Store.externalSelected(this))
+                "Распознавание: своя модель (${Store.whisperModel(this).length() / (1024L * 1024L)} МБ)"
+            else "Распознавание: встроенная модель (русский и узбекский)") + "\n" +
             "Сегментация: ${mark(Store.segmentationModel(this))}\n" +
             "Голоса: ${mark(Store.embeddingModel(this))}"
     }
@@ -114,6 +125,14 @@ class MainActivity : Activity() {
         startForegroundService(Intent(this, RecordService::class.java))
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            !RecordService.recording && !TranscribeService.running) {
+            startForegroundService(Intent(this, RecordService::class.java))
+        }
+    }
+
     private fun toggleTranscribe() {
         val intent = Intent(this, TranscribeService::class.java)
         if (TranscribeService.running) {
@@ -121,7 +140,7 @@ class MainActivity : Activity() {
             return
         }
         val file = selected() ?: return
-        if (!Store.whisperModel(this).exists()) return toast("Сначала загрузите модель распознавания")
+        if (importing) return toast("Дождитесь копирования модели")
         intent.putExtra(TranscribeService.FILE, file.absolutePath)
         intent.putExtra(TranscribeService.LANGUAGE, languages[view<Spinner>(R.id.language).selectedItemPosition].first)
         intent.putExtra(TranscribeService.SPEAKERS, speakerChoices[view<Spinner>(R.id.speakers).selectedItemPosition].first)
@@ -196,13 +215,23 @@ class MainActivity : Activity() {
         importing = true
         thread {
             val tmp = File(target.path + ".part")
-            val ok = runCatching {
+            val result = runCatching {
                 contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                check(tmp.renameTo(target))
-            }.isSuccess
+                check(tmp.length() > 0) { "Файл пуст" }
+                if (target == Store.whisperModel(this)) {
+                    check(Store.isWhisperModel(tmp)) {
+                        "Это не модель Whisper GGML. Используйте ggml-*.bin либо встроенную модель."
+                    }
+                }
+                check(tmp.renameTo(target)) { "Не удалось сохранить файл" }
+                if (target == Store.whisperModel(this)) Store.selectExternal(this, true)
+            }
             tmp.delete()
             importing = false
-            runOnUiThread { toast(if (ok) "Модель загружена" else "Не удалось скопировать файл") }
+            runOnUiThread {
+                toast(result.exceptionOrNull()?.message ?: "Модель загружена")
+                refresh()
+            }
         }
     }
 

@@ -16,7 +16,8 @@
         <Button android:id="@+id/delete" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Удалить запись" />
         <TextView android:id="@+id/h2" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingVertical="8dp" android:text="Модели" />
         <TextView android:id="@+id/models" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingVertical="8dp" android:text="" />
-        <Button android:id="@+id/modelWhisper" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Модель распознавания (.bin)" />
+        <Button android:id="@+id/modelWhisper" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Загрузить свою модель (.bin)" />
+        <Button android:id="@+id/modelDefault" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Использовать встроенную модель" />
         <Button android:id="@+id/modelSegmentation" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Модель сегментации (.onnx)" />
         <Button android:id="@+id/modelEmbedding" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Модель голосов (.onnx)" />
     </LinearLayout>

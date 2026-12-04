@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -13,11 +14,22 @@ class TranscribeService : Service() {
     companion object {
         const val STOP = "uz.stenogramma.STOP_TRANSCRIBE"
         const val FILE = "file"
-        const val LANGUAGE = "language"   // auto, uz, ru
-        const val SPEAKERS = "speakers"   // -1 не различать, 0 авто, 2..8
+        const val LANGUAGE = "language"
+        const val SPEAKERS = "speakers"
         @Volatile var running = false
         @Volatile var status = ""
+        @Volatile private var segmentActive = false
+        @Volatile private var startedAt = 0L
         private const val THREADS = 4
+
+        fun displayStatus(): String {
+            if (!running) return status
+            val elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) / 1000.0
+            val part = if (segmentActive) runCatching {
+                " · фрагмент: ${Whisper.nativeProgress()}%"
+            }.getOrDefault("") else ""
+            return "$status$part\nПрошло: ${Transcript.clock(elapsed)}"
+        }
     }
 
     @Volatile private var cancelled = false
@@ -27,26 +39,29 @@ class TranscribeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
             cancelled = true
-            status = "Останавливается после текущего фрагмента…"
+            runCatching { Whisper.nativeCancel() }
+            status = "Останавливается…"
             if (!running) stopSelf()
             return START_NOT_STICKY
         }
         val path = intent?.getStringExtra(FILE)
         if (running || intent == null || path == null) return START_NOT_STICKY
         val language = intent.getStringExtra(LANGUAGE) ?: "auto"
-        val speakers = intent.getIntExtra(SPEAKERS, 0)
+        val speakers = intent.getIntExtra(SPEAKERS, -1)
         val stop = Intent(this, TranscribeService::class.java).setAction(STOP)
         startForeground(2, Notify.build(this, "Идёт расшифровка", stop), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         running = true
         cancelled = false
-        status = "Загрузка модели…"
+        segmentActive = false
+        startedAt = SystemClock.elapsedRealtime()
+        status = "Подготовка модели…"
         thread { work(File(path), language, speakers) }
         return START_NOT_STICKY
     }
 
-    // Android 15+ ограничивает длительность фоновой службы этого типа.
     override fun onTimeout(startId: Int, fgsType: Int) {
         cancelled = true
+        runCatching { Whisper.nativeCancel() }
         stopSelf()
     }
 
@@ -57,55 +72,81 @@ class TranscribeService : Service() {
         try {
             lock.acquire()
             val total = Wav.sampleCount(wav)
+            check(total >= RATE / 2) { "Запись слишком короткая или пустая" }
             val duration = total.toDouble() / RATE
             val out = Store.textFor(wav)
             val lines = ArrayList<Line>()
-            val model = Whisper.nativeInit(Store.whisperModel(this).absolutePath)
-            check(model != 0L) { "Не удалось загрузить модель распознавания" }
+            status = if (Store.externalSelected(this)) "Проверка загруженной модели…" else "Подготовка встроенной модели…"
+            val file = Store.prepareWhisper(this)
+            check(Store.isWhisperModel(file)) { "Неверный формат модели. Используйте встроенную" }
+            if (cancelled) {
+                status = "Остановлено"
+                return
+            }
+            status = "Загрузка движка Whisper (${file.length() / (1024L * 1024L)} МБ)…"
+            val model = Whisper.nativeInit(file.absolutePath)
+            check(model != 0L) { "Модель не загрузилась. Выберите встроенную модель." }
+            var audibleWindows = 0
             try {
+                check(Whisper.nativeIsMultilingual(model)) { "Эта модель поддерживает только английский. Выберите встроенную." }
                 var pos = 0
                 while (pos < total && !cancelled) {
-                    status = "Расшифровка: ${pos * 100L / total}%"
                     var window = Wav.read(wav, pos, minOf(28 * RATE, total - pos))
                     if (pos + window.size < total) window = window.copyOf(Audio.cutPoint(window, 18 * RATE))
                     val offset = pos.toDouble() / RATE
                     val length = window.size.toDouble() / RATE
                     pos += window.size
-                    // тишину пропускаем: на ней модель может придумывать текст
-                    if (Audio.rms(window) < 0.0015f) continue
+                    if (Audio.rms(window) < 0.0015f) {
+                        status = "Пропущена тишина: ${pos * 100L / total}%"
+                        continue
+                    }
+                    audibleWindows++
                     val input = if (window.size < RATE * 11 / 10) window.copyOf(RATE * 11 / 10) else window
-                    val lang = if (language != "auto") language
-                        else if (Whisper.nativeIsRussian(model, input, THREADS)) "ru" else "uz"
-                    val bytes = Whisper.nativeTranscribe(model, input, lang, THREADS)
-                        ?: error("Ошибка распознавания на ${Transcript.clock(offset)}")
+                    if (cancelled) break
+                    status = "Расшифровка ${Transcript.clock(offset)} — ${Transcript.clock(offset + length)}\nОбработка записи: ${((offset / duration) * 100).toInt()}%"
+                    segmentActive = true
+                    val bytes = try {
+                        Whisper.nativeTranscribe(model, input, language, THREADS)
+                    } finally {
+                        segmentActive = false
+                    }
+                    if (cancelled) break
+                    checkNotNull(bytes) { "Whisper: ошибка распознавания на ${Transcript.clock(offset)}" }
                     for (row in String(bytes, Charsets.UTF_8).lineSequence()) {
-                        val p = row.split('\t')
-                        if (p.size < 3 || p[2].isBlank()) continue
+                        val p = row.split('\t', limit = 4)
+                        if (p.size < 4 || p[3].isBlank()) continue
                         val a = minOf(p[0].toLong() / 100.0, length)
                         val b = minOf(p[1].toLong() / 100.0, length)
-                        lines.add(Line(offset + a, offset + b, lang, p[2]))
+                        lines.add(Line(offset + a, offset + b, p[2], p[3]))
                     }
-                    out.writeText(Transcript.render(wav.nameWithoutExtension, duration, lines, "ВНИМАНИЕ: расшифровка не завершена."))
+                    if (lines.isNotEmpty()) {
+                        out.writeText(Transcript.render(wav.nameWithoutExtension, duration, lines, "ВНИМАНИЕ: расшифровка не завершена."))
+                    }
                 }
             } finally {
+                segmentActive = false
                 Whisper.nativeFree(model)
             }
             if (cancelled) {
-                status = "Остановлено, сохранена часть текста"
+                status = if (lines.isEmpty()) "Остановлено, текст ещё не получен" else "Остановлено, сохранена часть текста"
                 return
             }
-            // Сначала сохраняем текст, потом пробуем различить говорящих.
+            if (lines.isEmpty()) {
+                status = if (audibleWindows == 0) "На записи не обнаружен звук. Проверьте микрофон." else
+                    "Звук обнаружен, но текст не распознан. Попробуйте выбрать язык вручную и сделать короткую запись."
+                return
+            }
             out.writeText(Transcript.render(wav.nameWithoutExtension, duration, lines, ""))
             val seg = Store.segmentationModel(this)
             val emb = Store.embeddingModel(this)
-            status = "Готово"
-            if (speakers >= 0 && seg.exists() && emb.exists() && total > RATE) {
+            status = "Готово: ${lines.size} фрагментов. Нажмите «Показать текст»."
+            if (speakers >= 0 && seg.exists() && emb.exists() && total > RATE && !cancelled) {
                 status = "Текст сохранён. Определяются говорящие…"
                 try {
                     val turns = Diarizer.run(seg, emb, Wav.read(wav, 0, total), speakers)
                     val marked = Transcript.assignSpeakers(lines, turns)
                     out.writeText(Transcript.render(wav.nameWithoutExtension, duration, marked, ""))
-                    status = "Готово"
+                    status = "Готово: ${lines.size} фрагментов. Нажмите «Показать текст»."
                 } catch (e: Throwable) {
                     status = "Текст готов, говорящих определить не удалось: ${e.message ?: e.javaClass.simpleName}"
                 }
@@ -113,6 +154,7 @@ class TranscribeService : Service() {
         } catch (e: Throwable) {
             status = "Ошибка: ${e.message ?: e.javaClass.simpleName}"
         } finally {
+            segmentActive = false
             if (lock.isHeld) lock.release()
             running = false
             stopForeground(STOP_FOREGROUND_REMOVE)
