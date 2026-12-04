@@ -1,0 +1,12 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+**/.cxx/
+app/libs/*.aar
+*.apk
+*.jks
+*.keystore
+*.wav
+*.onnx
+*.bin
