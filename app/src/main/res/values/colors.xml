@@ -1,0 +1,15 @@
+<resources>
+    <color name="navy">#14283E</color>
+    <color name="panel">#203B53</color>
+    <color name="panel_dark">#192F45</color>
+    <color name="accent">#73C8B3</color>
+    <color name="accent_pressed">#55B5A0</color>
+    <color name="secondary">#365A72</color>
+    <color name="secondary_pressed">#416D87</color>
+    <color name="white_text">#F4F8FA</color>
+    <color name="muted">#B0C5D6</color>
+    <color name="dimmed">#7894A8</color>
+    <color name="inactive_button">#2B455B</color>
+    <color name="light_surface">#F4F8FA</color>
+    <color name="delete_color">#F0B2B2</color>
+</resources>

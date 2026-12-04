@@ -47,9 +47,9 @@ jobs:
         run: |
           "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
           unzip -p app/build/outputs/apk/debug/app-debug.apk assets/default-whisper.bin | sha256sum | grep -F 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898
-          cp app/build/outputs/apk/debug/app-debug.apk Stenogramma-v0.2-arm64.apk
+          cp app/build/outputs/apk/debug/app-debug.apk Stenogramma-v0.3-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Stenogramma-v0.2-arm64
-          path: Stenogramma-v0.2-arm64.apk
+          name: Stenogramma-v0.3-arm64
+          path: Stenogramma-v0.3-arm64.apk
           if-no-files-found: error

@@ -15,9 +15,9 @@
     <application
         android:allowBackup="false"
         android:largeHeap="true"
-        android:label="Стенограмма 0.2"
-        android:icon="@android:drawable/ic_btn_speak_now"
-        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        android:label="Стенограмма 0.3"
+        android:icon="@drawable/ic_stenogramma"
+        android:theme="@style/AppTheme">
 
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

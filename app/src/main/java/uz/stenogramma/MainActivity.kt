@@ -15,6 +15,8 @@ import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.Spinner
+import android.widget.RadioGroup
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -26,8 +28,8 @@ class MainActivity : Activity() {
     private var files: List<File> = emptyList()
     @Volatile private var importing = false
 
-    private val languages = listOf("auto" to "Язык: автоопределение", "uz" to "Только узбекский", "ru" to "Только русский")
-    private val speakerChoices = listOf(-1 to "Не различать говорящих", 0 to "Говорящие: авто") +
+    private var previewKey = ""
+    private val speakerChoices = listOf(-1 to "Не различать говорящих", 0 to "Автоматически") +
         (2..8).map { it to "Говорящих: $it" }
 
     private val tick = object : Runnable {
@@ -49,8 +51,9 @@ class MainActivity : Activity() {
             v.setPadding(b.left, b.top, b.right, b.bottom)
             insets
         }
-        fill(R.id.language, languages.map { it.second })
+        fill(R.id.recordings, listOf("Нет записей"))
         fill(R.id.speakers, speakerChoices.map { it.second })
+        view<RadioGroup>(R.id.language).check(R.id.languageAuto)
 
         view<Button>(R.id.record).setOnClickListener { toggleRecord() }
         view<Button>(R.id.transcribe).setOnClickListener { toggleTranscribe() }
@@ -58,6 +61,14 @@ class MainActivity : Activity() {
         view<Button>(R.id.share).setOnClickListener { withText { share(it) } }
         view<Button>(R.id.save).setOnClickListener { withText { saveAs(it) } }
         view<Button>(R.id.delete).setOnClickListener { delete() }
+        view<Button>(R.id.modelSettings).setOnClickListener {
+            val panel = view<View>(R.id.modelPanel)
+            val expanded = panel.visibility != View.VISIBLE
+            panel.visibility = if (expanded) View.VISIBLE else View.GONE
+            view<Button>(R.id.modelSettings).text =
+                if (expanded) "Настройки моделей  ▴" else "Настройки моделей  ▾"
+        }
+        view<TextView>(R.id.transcriptPreview).setOnClickListener { withText { showText(it) } }
         view<Button>(R.id.modelWhisper).setOnClickListener { pick(10) }
         view<Button>(R.id.modelDefault).setOnClickListener {
             if (TranscribeService.running || importing) {
@@ -76,7 +87,9 @@ class MainActivity : Activity() {
     override fun onPause() { handler.removeCallbacks(tick); super.onPause() }
 
     private fun fill(id: Int, items: List<String>) {
-        view<Spinner>(id).adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+        view<Spinner>(id).adapter = ArrayAdapter(this, R.layout.spinner_current, items).apply {
+            setDropDownViewResource(R.layout.spinner_option)
+        }
     }
 
     private fun selected(): File? = files.getOrNull(view<Spinner>(R.id.recordings).selectedItemPosition)
@@ -90,27 +103,76 @@ class MainActivity : Activity() {
         if (list != files) {
             val keep = selected()
             files = list
-            fill(R.id.recordings, list.map { it.nameWithoutExtension })
+            fill(R.id.recordings, if (list.isEmpty()) listOf("Нет записей") else list.map { it.nameWithoutExtension })
             view<Spinner>(R.id.recordings).setSelection(maxOf(0, list.indexOf(keep)))
         }
-        view<Button>(R.id.record).text =
-            if (recording) "Остановить запись  ${Transcript.clock(RecordService.seconds.toDouble())}" else "Начать запись"
-        view<Button>(R.id.record).isEnabled = recording || !busy
-        view<Button>(R.id.transcribe).text = if (busy) "Остановить расшифровку" else "Расшифровать"
-        view<Button>(R.id.transcribe).isEnabled = busy || (!recording && !importing && selected() != null)
-        view<Button>(R.id.delete).isEnabled = !busy && !recording
+        val current = selected()
+        val time = if (recording) RecordService.seconds.toDouble()
+            else current?.let { Wav.sampleCount(it).toDouble() / RATE } ?: 0.0
+        view<TextView>(R.id.recordTimer).text = Transcript.clock(time)
+        view<TextView>(R.id.recordHint).text =
+            if (recording) "Идёт запись · до 60 минут"
+            else if (current != null) "Длительность выбранной записи"
+            else "До 60 минут · запись на устройстве"
+        view<Button>(R.id.record).text = if (recording) "■  Остановить запись" else "●  Начать запись"
+        view<Button>(R.id.record).isEnabled = recording || (!busy && !importing)
+        view<Button>(R.id.transcribe).text = if (busy) "Остановить распознавание" else "Распознать запись"
+        view<Button>(R.id.transcribe).isEnabled = busy || (!recording && !importing && current != null)
+        view<Button>(R.id.delete).isEnabled = !busy && !recording && !importing && current != null
+
+        val controlsEnabled = !busy && !recording && !importing
+        view<Spinner>(R.id.recordings).isEnabled = controlsEnabled
+        view<Spinner>(R.id.speakers).isEnabled = controlsEnabled
+        for (id in intArrayOf(R.id.languageRu, R.id.languageUz, R.id.languageAuto, R.id.modelWhisper,
+            R.id.modelDefault, R.id.modelSegmentation, R.id.modelEmbedding)) {
+            view<View>(id).isEnabled = controlsEnabled
+        }
         view<TextView>(R.id.status).text = when {
             importing -> "Копируется файл модели…"
             RecordService.error.isNotEmpty() -> "Ошибка записи: ${RecordService.error}"
-            else -> TranscribeService.displayStatus()
+            recording -> "Запись сохраняется локально."
+            else -> TranscribeService.displayStatus().ifBlank { "Готово к работе" }
         }
-        fun mark(f: File) = if (f.exists()) "загружена" else "нет"
+        val progress = view<ProgressBar>(R.id.progress)
+        progress.visibility = if (busy || importing) View.VISIBLE else View.GONE
+        val percent = TranscribeService.progressPercent
+        progress.isIndeterminate = importing || (busy && percent == 0)
+        if (!progress.isIndeterminate) progress.progress = percent
+
+        fun mark(f: File) = if (f.exists()) "✓" else "○"
         view<TextView>(R.id.models).text =
             (if (Store.externalSelected(this))
-                "Распознавание: своя модель (${Store.whisperModel(this).length() / (1024L * 1024L)} МБ)"
-            else "Распознавание: встроенная модель (русский и узбекский)") + "\n" +
-            "Сегментация: ${mark(Store.segmentationModel(this))}\n" +
-            "Голоса: ${mark(Store.embeddingModel(this))}"
+                "✓ Своя модель · ${Store.whisperModel(this).length() / (1024L * 1024L)} МБ"
+            else "✓ Встроенная модель · RU / UZ") + "\n" +
+            "${mark(Store.segmentationModel(this))} Сегментация    ${mark(Store.embeddingModel(this))} Голоса"
+
+        refreshPreview(current)
+    }
+
+    private fun refreshPreview(wav: File?) {
+        val file = wav?.let { Store.textFor(it) }?.takeIf { it.exists() && it.length() > 0 }
+        val hasText = file != null
+        view<Button>(R.id.show).isEnabled = hasText
+        view<Button>(R.id.share).isEnabled = hasText
+        view<Button>(R.id.save).isEnabled = hasText
+        val key = if (file == null) "empty" else "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        if (key == previewKey) return
+        previewKey = key
+        val preview = view<TextView>(R.id.transcriptPreview)
+        if (file == null) {
+            preview.text = "Здесь появится распознанный текст"
+            preview.setTextColor(0xff607080.toInt())
+        } else {
+            val raw = runCatching {
+                file.bufferedReader().use { reader ->
+                    val buffer = CharArray(4096)
+                    val count = reader.read(buffer)
+                    if (count > 0) String(buffer, 0, count) else ""
+                }
+            }.getOrDefault("")
+            preview.text = raw.substringAfter("\n\n", raw).ifBlank { raw }
+            preview.setTextColor(getColor(R.color.navy))
+        }
     }
 
     private fun toggleRecord() {
@@ -142,7 +204,11 @@ class MainActivity : Activity() {
         val file = selected() ?: return
         if (importing) return toast("Дождитесь копирования модели")
         intent.putExtra(TranscribeService.FILE, file.absolutePath)
-        intent.putExtra(TranscribeService.LANGUAGE, languages[view<Spinner>(R.id.language).selectedItemPosition].first)
+        intent.putExtra(TranscribeService.LANGUAGE, when (view<RadioGroup>(R.id.language).checkedRadioButtonId) {
+            R.id.languageRu -> "ru"
+            R.id.languageUz -> "uz"
+            else -> "auto"
+        })
         intent.putExtra(TranscribeService.SPEAKERS, speakerChoices[view<Spinner>(R.id.speakers).selectedItemPosition].first)
         startForegroundService(intent)
     }

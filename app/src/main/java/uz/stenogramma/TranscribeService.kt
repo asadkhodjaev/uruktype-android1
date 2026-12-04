@@ -18,6 +18,7 @@ class TranscribeService : Service() {
         const val SPEAKERS = "speakers"
         @Volatile var running = false
         @Volatile var status = ""
+        @Volatile var progressPercent = 0
         @Volatile private var segmentActive = false
         @Volatile private var startedAt = 0L
         private const val THREADS = 4
@@ -54,6 +55,7 @@ class TranscribeService : Service() {
         cancelled = false
         segmentActive = false
         startedAt = SystemClock.elapsedRealtime()
+        progressPercent = 0
         status = "Подготовка модели…"
         thread { work(File(path), language, speakers) }
         return START_NOT_STICKY
@@ -97,6 +99,7 @@ class TranscribeService : Service() {
                     val length = window.size.toDouble() / RATE
                     pos += window.size
                     if (Audio.rms(window) < 0.0015f) {
+                        progressPercent = (pos * 100L / total).toInt()
                         status = "Пропущена тишина: ${pos * 100L / total}%"
                         continue
                     }
@@ -119,6 +122,7 @@ class TranscribeService : Service() {
                         val b = minOf(p[1].toLong() / 100.0, length)
                         lines.add(Line(offset + a, offset + b, p[2], p[3]))
                     }
+                    progressPercent = (pos * 100L / total).toInt()
                     if (lines.isNotEmpty()) {
                         out.writeText(Transcript.render(wav.nameWithoutExtension, duration, lines, "ВНИМАНИЕ: расшифровка не завершена."))
                     }
